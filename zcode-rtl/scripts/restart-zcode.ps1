@@ -11,6 +11,19 @@ param(
 $ErrorActionPreference = "SilentlyContinue"
 $port = 9222
 
+# This script closes ZCode. Started from inside ZCode (agent session, hook,
+# daemon) it sits in the app's kill-on-close job and would be killed with the
+# app, leaving the user with a closed app and no relaunch. Hand the restart to
+# a copy of this script that the WMI service starts outside that job, then
+# leave. If that cannot be done it continues here as it always did.
+. (Join-Path $PSScriptRoot 'in-kill-on-close-job.ps1')
+if (Test-InKillOnCloseJob) {
+  $again = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '"'
+  if ($NoPort) { $again += ' -NoPort' }
+  if ($ZCodeExe) { $again += ' -ZCodeExe "' + $ZCodeExe + '"' }
+  if (Start-OutsideJob $again) { exit 0 }
+}
+
 if (-not $ZCodeExe) {
   $candidates = @(
     (Join-Path $env:LOCALAPPDATA "Programs\zcode\ZCode.exe"),

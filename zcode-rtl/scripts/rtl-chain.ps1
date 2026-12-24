@@ -18,6 +18,17 @@ function Test-Port([int]$p) {
   return [bool]$ok
 }
 
+# Started from inside ZCode (daemon, agent session), this chain lives in the
+# app's kill-on-close job and would die together with the app it restarts,
+# before relaunching it. Hand the whole chain to a copy of itself that the
+# WMI service starts outside that job, then leave. If that cannot be done the
+# chain continues here as it always did.
+. (Join-Path $PSScriptRoot 'in-kill-on-close-job.ps1')
+if (Test-InKillOnCloseJob) {
+  $again = 'wscript.exe //B "' + (Join-Path $dir 'rtl-bg.vbs') + '" ' + $Mode
+  if (Start-OutsideJob $again) { exit 0 }
+}
+
 if ($Mode -eq 'restart') {
   # Bare restart with the port — used by the heartbeat daemon (which handles
   # injection itself on a later tick).

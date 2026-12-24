@@ -46,7 +46,7 @@ So a pass is about 40x cheaper, streaming costs nothing extra, and scrolling is 
 
 Compatible with ZCode 3.17+ (v0.7.1 fixed the update that wrapped the transcript in `data-zcode-chat-loading-slot` rows — the "code" substring inside "zcode" used to make the code detector lock the whole assistant chat LTR; v0.8.0 restored the tool-block LTR lock on 3.17.1, whose removed marker rows had left Persian prose in tool/agent result blocks left-aligned).
 
-In ZCode 4.2 a daemon started from inside the app is killed together with it, which used to reset the restart backoff and could restart the app every ~20 s whenever it came up without the debug port. Since v0.10.0 the backoff is remembered in `~/.zcode/rtl-heartbeat.restart.json` and automatic restarts stop after three attempts (at once, after 5 min, after 15 min) until the layer is healthy again or the plugin is toggled. `/rtl-fix on` is never limited.
+In ZCode 4.2 a daemon started from inside the app is killed together with it, which used to reset the restart backoff and could restart the app every ~20 s whenever it came up without the debug port. Since v0.10.0 the backoff is remembered in `~/.zcode/rtl-heartbeat.restart.json` and automatic restarts stop after three attempts (at once, after 5 min, after 15 min) until the layer is healthy again or the plugin is toggled. `/rtl-fix on` is never limited. The restart itself is fixed for 4.2 as well: everything started from inside the app, the restart script included, used to be killed with it, so the app was closed and never reopened with the port. The restart now hands itself to a copy that the WMI service starts outside the app's job, and completes.
 
 ## Requirements
 

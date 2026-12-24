@@ -146,6 +146,28 @@ v0.6.7 removes the whole class of bug: `heartbeat.mjs` now resolves its
 the currently installed payload, and a refresh takes effect without killing
 anything.
 
+## Fork: the restart chain must leave ZCode's job object (v0.10.0)
+
+ZCode 4.2.x starts everything launched from inside it — the agent's tools,
+the SessionStart hook, the heartbeat daemon and everything THEY start —
+inside a job object with `KILL_ON_JOB_CLOSE` and no breakaway (verified
+2026-12-24: `IsProcessInJob` = true, `LimitFlags = 0x2000` from a tool
+process, from the daemon, and from a marker they spawned). A restart chain
+that begins there kills ZCode and is killed with it in the same instant: it
+never reaches `Start-Process`, the user reopens the app from an unflagged
+shortcut, and the next daemon closes it again — "ZCode keeps closing as
+soon as the plugin is on". `rtl-chain.ps1` and `restart-zcode.ps1` now
+dot-source `scripts/in-kill-on-close-job.ps1`; inside such a job they
+re-create themselves through the WMI service (`Win32_Process.Create`, whose
+children belong to that service, outside the job) and exit. If WMI is
+unavailable they continue in place, as before. Consequences for diagnosis:
+a "keeps closing" report is this, not the backoff; the relaunch and the
+shortcut repair really run now; and the chain's PowerShell is no longer a
+child of the daemon, so do not expect to find it under the app's process
+tree. Launch shortcuts that carry the port flag never need a restart at all:
+keep the taskbar pin flagged (`User Pinned\TaskBar\ZCode.lnk`; the
+machine-wide Start Menu entry needs elevation).
+
 ## Fork: automatic restarts back off across daemons (v0.10.0)
 
 On ZCode 4.2.x the hook-spawned daemon dies with the app, so an in-memory
