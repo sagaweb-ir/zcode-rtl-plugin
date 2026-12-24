@@ -16,17 +16,20 @@
  *   no toggle change   -> respect the in-page manual switch
  *                         (/rtl-fix off pauses until the next toggle edge)
  *
- * Spawned detached by the SessionStart hook (and by /rtl-fix). Singleton via
- * a mutex port; multiple sessions, app restarts and orphaned copies are all
- * harmless. Reads config.json every tick; talks CDP only when a transition
- * is needed (all page work is delegated to inject-rtl.mjs).
+ * Spawned detached by the SessionStart hook, by /rtl-fix, or at logon by
+ * autostart-heartbeat.ps1. Singleton via a mutex port; multiple sessions and
+ * orphaned copies are all harmless. A daemon spawned from inside ZCode
+ * inherits the app's kill-on-close job object and dies with it (seen on
+ * 4.2.0); only a logon-started one outlives the app. Reads config.json every
+ * tick; talks CDP only when a transition is needed (all page work is
+ * delegated to inject-rtl.mjs).
  *
  * Page work is delegated to the CURRENT install's scripts (resolved from
  * ~/.zcode/cli/plugins/installed_plugins.json), not to this file's own
  * folder: the mutex makes this daemon un-replaceable by a plugin refresh, so
  * a HERE-pinned injector would keep injecting the pre-update payload.
  */
-import { readFileSync, appendFileSync, statSync, existsSync, truncateSync, watch } from 'node:fs';
+import { readFileSync, appendFileSync, statSync, existsSync, truncateSync, watch, writeFileSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { execSync, spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -74,6 +77,17 @@ function scriptsDir() {
   return scriptsCache.dir;
 }
 const scriptPath = (f) => join(scriptsDir(), f);
+// A logon-started daemon outlives the app, so it must not outlive the plugin
+// and keep opening the debug port for it. Unreadable record = still installed.
+function installed() {
+  try {
+    return JSON.parse(readFileSync(PLUGINS_FILE, 'utf8')).plugins.some(
+      (p) => p.name === 'zcode-rtl' || String(p.id || '').startsWith('zcode-rtl@')
+    );
+  } catch {
+    return true;
+  }
+}
 // The Plugin Management toggle writes to the WORKSPACE scope config when a
 // project is open (user-scope only when none) — watch both and AND them,
 // matching ZCode's own resolution (any scope saying false wins).
@@ -214,8 +228,39 @@ async function pageProbe() {
 }
 
 let lastEnabled = null;
-let lastRestart = 0;
-let restartCount = 0;   // exponential backoff index; resets when healthy
+// Fork v0.10.0: the backoff must outlive the daemon. On ZCode 4.2.x a daemon
+// spawned from inside the app dies with it (kill-on-close job object), so
+// every restart produced a FRESH daemon with restartCount = 0 that fired
+// again a few seconds later: the app was restarted every ~20 s until the
+// plugin was switched off (observed 2026-12-24: 12 startups, 19 attempts).
+// The restart state therefore lives in a small file next to the log, and
+// automatic restarts stop after MAX_AUTO_RESTARTS until the plugin is healthy
+// again, is toggled, or the state is half a day old. Explicit user actions
+// (/rtl-fix on) are not limited: they do not go through this daemon.
+const RESTART_STATE = join(homedir(), '.zcode', 'rtl-heartbeat.restart.json');
+const MAX_AUTO_RESTARTS = 3;
+const RESTART_STATE_TTL = 12 * 3600e3;
+function loadRestartState() {
+  try {
+    const s = JSON.parse(readFileSync(RESTART_STATE, 'utf8'));
+    const age = Date.now() - s.lastRestart;
+    if (!Number.isFinite(age) || !Number.isFinite(s.restartCount)) return null;
+    if (age < 0 || age > RESTART_STATE_TTL) return null; // too old, or the clock went backwards
+    return { lastRestart: s.lastRestart, restartCount: Math.min(Math.max(s.restartCount, 0), MAX_AUTO_RESTARTS) };
+  } catch {
+    return null; // absent, unreadable or corrupt: behave as if this is the first attempt
+  }
+}
+function saveRestartState() {
+  try {
+    if (restartCount === 0) { unlinkSync(RESTART_STATE); return; } // healthy again
+    writeFileSync(RESTART_STATE, JSON.stringify({ lastRestart, restartCount }));
+  } catch { /* the state is best effort; an in-memory backoff still applies */ }
+}
+const persisted = loadRestartState();
+let lastRestart = persisted ? persisted.lastRestart : 0;
+let restartCount = persisted ? persisted.restartCount : 0;   // exponential backoff index; resets when healthy
+let gaveUpLogged = false;
 let noPortStreak = 0;   // persistence guard against racing app startup
 // v0.6.1: repeated restarts were observed killing the app every ~60 s when
 // the app kept coming back without the port (crash/auto-update relaunch).
@@ -230,7 +275,21 @@ async function reconcile() {
   reconciling = false;
 }
 
+let goneSince = 0;   // first tick that saw no install record
+
 async function tick() {
+  if (!installed()) {
+    // Act on nothing while the record is missing: a refresh rewrites it.
+    if (!goneSince) {
+      goneSince = Date.now();
+      setTimeout(reconcile, 31000);
+    } else if (Date.now() - goneSince > 30000) {
+      log('plugin is not installed anymore; exiting');
+      process.exit(0);
+    }
+    return;
+  }
+  goneSince = 0;
   const enabled = readEnabled();
   if (enabled === null) return;
   const edge = lastEnabled !== null && enabled !== lastEnabled;
@@ -238,7 +297,9 @@ async function tick() {
   let probe = null;
   try { probe = await pageProbe(); } catch { probe = null; }
   const portOpen = probe !== null;
-  if (portOpen && probe.p) restartCount = 0; // healthy — forget backoff
+  if (portOpen && probe.p && restartCount !== 0) { restartCount = 0; saveRestartState(); } // healthy — forget backoff
+  // An explicit ON edge is the user asking for it right now: a fresh attempt.
+  if (edge && enabled && restartCount !== 0) { restartCount = 0; lastRestart = 0; saveRestartState(); }
   noPortStreak = enabled && !portOpen ? noPortStreak + 1 : 0;
 
   if (portOpen) {
@@ -267,10 +328,18 @@ async function tick() {
     const main = zcodeMainProcess();
     const waitMs = BACKOFF_STEPS[Math.min(restartCount, BACKOFF_STEPS.length - 1)];
     if (main && !main.hasFlag && Date.now() - lastRestart > waitMs) {
-      log(`toggle on but no debug port — restarting ZCode with the port (backoff attempt ${restartCount + 1}, next in ${waitMs / 60000} min+)`);
-      lastRestart = Date.now();
-      restartCount++;
-      run('wscript.exe', [scriptPath('rtl-bg.vbs'), 'restart']);
+      if (restartCount >= MAX_AUTO_RESTARTS) {
+        if (!gaveUpLogged) {
+          log(`still no debug port after ${restartCount} restarts — giving up automatic restarts (use /rtl-fix on, or toggle the plugin)`);
+          gaveUpLogged = true;
+        }
+      } else {
+        log(`toggle on but no debug port — restarting ZCode with the port (backoff attempt ${restartCount + 1}, next in ${waitMs / 60000} min+)`);
+        lastRestart = Date.now();
+        restartCount++;
+        saveRestartState();
+        run('wscript.exe', [scriptPath('rtl-bg.vbs'), 'restart']);
+      }
     }
   }
 

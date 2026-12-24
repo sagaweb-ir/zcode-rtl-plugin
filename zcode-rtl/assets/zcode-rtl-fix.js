@@ -1,71 +1,113 @@
 /*
- * ZCode RTL fix v36 — Persian RTL + Vazirmatn font + scaled headings.
+ * ZCode RTL fix v37 (sagaweb-ir fork): Persian RTL + Vazirmatn font + scaled
+ * headings + mirrored arrows, on top of upstream's v35 rewrite.
  *
- * v36 (merge with upstream v32/v33): adopts two upstream repairs on top of
- *   our v35. (1) STALE-STYLE SELF-HEAL: the pure-Latin branch no longer
- *   returns early — it forces LTR and keeps descending, so descendants
- *   carrying stale inline rtl (text streamed as Persian, or React reused
- *   the node) are re-evaluated ~200 ms after any mutation instead of
- *   freezing RTL mid-conversation. (2) TOKEN-LEVEL TABLE SCOPE: the v22
- *   [class*="table" i] substring matched the 3.17.1 transcript scroll pane
- *   itself ([--markdown-table-layout-*] CSS-variable utilities contain
- *   "table"), putting every leaf of every message inside a phantom table
- *   scope (RTL_TABLE ≈ RTL_FORCE masked it); inTableScope() now requires
- *   "table" as a real class token with bracketed variants stripped. Our
- *   features (Vazirmatn font, heading scale, arrow mirroring, reload-free
- *   disable with TOUCHED/FLIPPED registries) ride on top unchanged.
+ * v37 (fork): the fork's three features re-implemented on the v35
+ *   "one stylesheet + one data-zrt tag" mechanism, so none of them brings
+ *   back the per-element inline styling v35 removed:
+ *   - Vazirmatn font for Persian-dominant text, lists, tables and inputs
+ *     (fork v30): a font-family declaration on the rtl/list/table rules and
+ *     the static table and input rules. Falls back to "Vazir"/sans-serif.
+ *   - Scaled markdown headings (fork v31): static per-tag rules scoped to the
+ *     message transcript; app-chrome headings are never matched.
+ *   - Mirrored arrows (fork v32): in an RTL paragraph "A → B" lays out with
+ *     A on the right and B on the left, so the → glyph points at the source,
+ *     against the reading flow. A directional arrow laid out right-to-left
+ *     is swapped. Unlike v32-v36, which swapped every arrow in an RTL
+ *     element, an arrow with a Latin letter as the nearest strong character
+ *     on both sides is left alone: it sits inside an LTR run ("npm install →
+ *     build" in a Persian paragraph) that already reads left-to-right. The
+ *     decision comes from the same walk that tags the leaves (no layout
+ *     read): a leaf tagged rtl/list/table, an untagged inline leaf that
+ *     inherits an RTL parent, or anything under a table (static RTL rule).
+ *     Each text node remembers its ORIGINAL string, so a node is re-flipped
+ *     only after React really rewrote it, and OFF restores the original.
  *
- * v35 (merge with upstream v31): adopts upstream's TOKEN-level CODE_TOKEN
- *   isCode() (delimited-token match + SVG className guard — subsumes our
- *   v34 token-starts-with variant) and the 3.17.1 tool-block repair:
- *   .tool-summary/.reasoning marker rows are gone in 3.17.1, so the tool
- *   LTR lock was silently dead and Persian prose inside tool/agent result
- *   blocks stayed LTR — [data-slot=collapsible-trigger] is now the chrome
- *   marker (old markers kept for 3.16.x), scoped by inChat() because
- *   sidebar project/task rows share that data-slot. Our features (v30-v32
- *   Vazirmatn font, heading scale, arrow mirroring; v33/v34 reload-free
- *   disable + strip) ride on top unchanged.
+ * v35 (user report: with the plugin active the app turned very slow, above
+ *   all scrolling the chat and switching between chats):
+ *   MEASURED ROOT CAUSE: v34 re-ran a FULL-document pass 200 ms after every
+ *   mutation batch (each streamed token, each virtualized scroll step, each
+ *   chat switch), and that pass wrote an inline !important style and then
+ *   read getComputedStyle/getBoundingClientRect for EVERY element, one after
+ *   the other. Every read after a write is a forced style recalc, so a page
+ *   with just 4 mounted messages spent ~185 ms of main-thread time per pass,
+ *   with 924 elements styled (down to the SVG paths, which got a no-op).
+ *   FIX, same decisions, a cheap mechanism:
+ *   - all visual rules live in ONE stylesheet; JS only decides and writes a
+ *     single data-zrt attribute on text leaves, and only when it changed;
+ *   - tables, inputs and the user-row toolbar are static CSS rules (no
+ *     layout reads at all); layout containers are never styled, so no
+ *     direction can leak into flex/grid order any more;
+ *   - per-element facts (display, scope) are read once and cached, and a
+ *     batch is applied only after the walk, so layout is read at most once
+ *     per element instead of once per write;
+ *   - a mutation re-decides only what changed (the one paragraph whose text
+ *     changed, the added subtrees); a full scan runs at most ~1/s and costs
+ *     a few ms instead of 185.
+ *   OFF removes the stylesheet and the tags; no reload either way.
  *
- * v34 — app-3.17 selector repair: the updated app wraps the whole chat
- *   transcript in rows whose arbitrary Tailwind classes contain
- *   "[data-zcode-chat-loading-slot]" — the substring "code" (inside
- *   "zcode") made isCode() classify the transcript wrapper as a code
- *   block, locking the ENTIRE assistant chat LTR and stopping the walk
- *   before any paragraph was styled (user turns live in sibling rows and
- *   kept working, which is why the breakage looked partial). isCode() now
- *   matches whole class TOKENS starting with "code" (or code-block
- *   compounds) and the code-lock pass re-verifies with isCode() instead
- *   of trusting the [class*="code"] prefilter.
+ * v34: OFF strips everything, across re-injections too. Bubble margins and
+ *   the user-row toolbar bypassed TOUCHED, and each evaluation started empty.
  *
- * v33 (merge): reload-free toggle both ways from upstream v30 — force()
- *   records every element+property in a TOUCHED map so disabling via
- *   __zcodeRtlSetEnabled(false) strips exactly those inline styles and
- *   disconnects the observer (no page reload, no blink). Mirrored arrows
- *   (v32) are restored on disable too, so a disabled page is fully clean.
- *   A stale observer from a previous payload evaluation is disconnected
- *   and replaced at (re)inject time so the newest closure always owns
- *   cleanup. Our v30-v32 features (Vazirmatn font, heading scale, arrow
- *   mirroring) ride on top unchanged.
+ * v33 (user report: the email-draft fenced block and the Sources paragraph
+ *   below it rendered RTL in the live chat):
+ *   REAL ROOT CAUSE — the v22 table-scope selector [class*="table" i] is a
+ *   substring match, and the 3.17.1 transcript scroll pane itself carries
+ *   [--markdown-table-layout-left-inset:16px] / …right-inset… utilities.
+ *   "table" is a substring of those, so el.closest('[class*="table" i]')
+ *   matched for EVERY element in the chat: every near-leaf (English
+ *   paragraphs, fenced code blocks — 3.17.x renders them without <pre> —
+ *   mono badges like "text"/"0.8s") took the RTL_TABLE branch
+ *   (rtl/right/embed). Persian content looked correct only because
+ *   RTL_TABLE ≈ RTL_FORCE, which masked the bug. v32's stale-style freeze
+ *   was real but secondary; this is the actual reported defect.
+ *   FIX: inTableScope() requires "table" as a real class TOKEN and strips
+ *   bracketed arbitrary variants first; real <table> markup always counts.
+ *   (v32's isPureLatin de-pruning is kept — it heals genuinely stale
+ *   styles, live-confirmed.)
  *
- * v32 — mirrored arrows: in an RTL paragraph "A → B" renders with A on the
- *   RIGHT and B on the LEFT, so the unmirrored → glyph points backwards
- *   (at the source A, against the reading direction). Directional arrows
- *   (→ ← ⇒ ⇐ ⟶ ⟵) in RTL-rendered text are now swapped so each arrow
- *   points the way the sentence reads; symmetric arrows (↔ ⇔) and any
- *   arrow inside code blocks / LTR text are untouched. Idempotent across
- *   the 200 ms rescans: a flipped text node remembers the string it now
- *   holds, so a pass re-flips only after React actually rewrote the node.
+ * v32 (user report: fully-English paragraphs stuck RTL mid-conversation):
+ *   The isPureLatin branch RETURNED, pruning the walk at every pure-Latin
+ *   container. A descendant still carrying a stale inline rtl (styled while
+ *   its text streamed as Persian, or after React reused the DOM node) was
+ *   never revisited: live confirmation on 0.6.7 showed "Sources:", file
+ *   paths and list items frozen rtl/right inside English-only sections.
+ *   The branch now forces LTR and KEEPS DESCENDING, so every later pass
+ *   (~200 ms after any mutation) re-evaluates the subtree and heals stale
+ *   styles. Table priority is untouched — the inTable branch still runs
+ *   first, so Latin cells of RTL tables stay right-aligned.
+ *   Companion fix in 0.6.8: restart-zcode.ps1 re-adds the debug-port flag
+ *   to every ZCode shortcut it can write after a restart (app updates
+ *   rewrite shortcuts and silently drop the flag — taskbar search and the
+ *   desktop then booted without the port and needed a heartbeat restart
+ *   every time).
  *
- * v31 — heading sizes: the app renders every markdown heading at body size
- *   (h1-h6 all computed 16px, only weight differs), so titles do not stand
- *   out. Headings INSIDE the chat transcript now get an em-based scale
- *   (h1 1.6em → h6 1em). App-chrome headings outside the chat scope are
- *   never touched.
+ * v31 (ZCode 3.17.1 — "the fix stopped working after the update"):
+ *   ROOT CAUSE: the host app's own name contains the substring "code".
+ *   3.17.1 added <body class="zcode-startup-ready"> and gave the chat
+ *   transcript container the Tailwind variant
+ *   [&>[data-zcode-chat-loading-slot]:not(:first-child)]:-mt-2. Both were
+ *   caught by the bare /code/i className test and by [class*="code" i]:
+ *   - <body> got direction:ltr + text-align:left + unicode-bidi:embed,
+ *     all !important. text-align inherits, so every descendant that was
+ *     never explicitly styled rendered left-aligned;
+ *   - the transcript container took the code branch and RETURNED EARLY, so
+ *     processEl() never descended into a single .history-message — 0 of the
+ *     Persian <p>/<li> below it ever received a direction.
+ *   Both now match at TOKEN level (isCode()), and the document-wide code
+ *   loop is gated through isCode() too.
+ *   Also: 3.17.1 dropped the .tool-summary / .reasoning marker rows, which
+ *   made the tool-block LTR lock silently inert. [data-slot=
+ *   collapsible-trigger] is added as the new chrome marker (old markers kept
+ *   for 3.16.x), scoped by inChat() so sidebar rows sharing the same
+ *   data-slot stay completely untouched.
  *
- * v30 — Vazirmatn font: Persian-dominant text, lists, tables and
- *   input fields now also get font-family Vazirmatn (falls back to the
- *   legacy "Vazir" / generic sans-serif when the font is not installed).
- *   Latin-only text, code blocks and tool chrome keep the app font.
+ * v30 (reload-free OFF): the payload now records every element+property it
+ *   touches (TOUCHED map). Disabling via window.__zcodeRtlSetEnabled(false)
+ *   removes exactly those inline styles and disconnects the observer — the
+ *   page is NOT reloaded any more, so toggling OFF no longer blinks the app.
+ *   A stale observer from a previous payload evaluation is disconnected and
+ *   replaced at (re)inject time so the newest closure always owns cleanup.
  *
  * v29 (toggle while working, debug port off by default):
  *   - The payload now respects a persistent switch:
@@ -164,82 +206,81 @@
  *   - tables                  -> FULLY RTL: first column at the RIGHT, every
  *                                cell right-aligned; Latin tokens stay intact
  *                                as embedded LTR runs; cells wrap long values
- *   - user bubble + its edit/copy toolbar pinned RIGHT, assistant bubble LEFT
+ *   - user bubble toolbar pinned RIGHT (the row itself is already right-aligned)
  *   - sidebar (#sidebar, *sidebar*) -> COMPLETELY UNTOUCHED
- *   - debounced 200 ms rescan after streaming mutations
+ *   - rescan of only the changed subtree ~60 ms after a mutation
  */
-(function zcodeRtlFixV36() {
-  // Every element+property we set, so disable() can strip them without a
-  // page reload (upstream v30).
-  const TOUCHED = new Map();
-  function force(el, props) {
-    if (!el || el.nodeType !== 1) return;
-    let rec = TOUCHED.get(el);
-    if (!rec) { rec = new Set(); TOUCHED.set(el, rec); }
-    for (const k in props) {
-      rec.add(k);
-      el.style.setProperty(k, props[k], 'important');
-    }
+(function zcodeRtlFixV37() {
+  // v35: one stylesheet + one data attribute per text leaf. JS only DECIDES;
+  // the static rules (tables, inputs, user-row toolbars) live in CSS, so a
+  // rescan reads layout once per element (cached) and writes only on change.
+  const LS_KEY = 'zcodeRtl:enabled';
+  const STYLE_ID = 'zcode-rtl-style';
+  const HTML_NS = 'http://www.w3.org/1999/xhtml';
+  let enabled = true;
+  try { enabled = localStorage.getItem(LS_KEY) !== '0'; } catch (e) { /* storage blocked */ }
+
+  // An older payload may be live in this page: let it strip its own inline
+  // styles and observer before v35 takes over.
+  if (window.__zcodeRtlSetEnabled) {
+    try { window.__zcodeRtlSetEnabled(false); } catch (e) { /* noop */ }
   }
+  window.__zcodeRtlObserver = null;
+  window.__zcodeRtlProcess = null;
+  try { delete window.__zcodeRtlTouched; } catch (e) { /* noop */ }
+  if (!enabled) {
+    console.log('[ZCode RTL v37] disabled (localStorage zcodeRtl:enabled=0). Enable with window.__zcodeRtlSetEnabled(true) or /rtl-fix on.');
+    return;
+  }
+  try { localStorage.setItem(LS_KEY, '1'); } catch (e) { /* storage blocked */ }
+
+  // Fork v30/v37: Persian-dominant text renders in Vazirmatn (locally
+  // installed); falls back to the legacy "Vazir" or generic sans-serif.
+  const FONT = "'Vazirmatn','Vazir',sans-serif";
+
+  const CSS = [
+    'html,body{direction:ltr!important}',
+    '[data-zrt="rtl"]{direction:rtl!important;text-align:right!important;unicode-bidi:embed!important;font-family:' + FONT + '!important}',
+    '[data-zrt="list"]{direction:rtl!important;text-align:right!important;unicode-bidi:embed!important;' +
+      'padding-left:0!important;padding-right:1.5em!important;margin-left:0!important;margin-right:0!important;font-family:' + FONT + '!important}',
+    '[data-zrt="ltr"]{direction:ltr!important;text-align:left!important;unicode-bidi:embed!important}',
+    '[data-zrt="table"]{direction:rtl!important;text-align:right!important;unicode-bidi:embed!important;overflow-wrap:break-word!important;font-family:' + FONT + '!important}',
+    '[data-zrt="n"]{text-align:start!important;unicode-bidi:plaintext!important}',
+    // Tables: FULLY RTL and fitted to their pane (first column at the RIGHT).
+    // Cells need the rule too: the app sets text-align:left on th, which
+    // beats inheriting from the table.
+    'table:not(aside table,aside *),th:not(aside *),td:not(aside *){direction:rtl!important;text-align:right!important;unicode-bidi:embed!important;' +
+      'overflow-wrap:break-word!important;font-family:' + FONT + '!important}',
+    'table:not(aside table,aside *){width:100%!important;min-width:0!important;table-layout:auto!important;white-space:normal!important}',
+    'th:not(aside *),td:not(aside *){white-space:normal!important;overflow-wrap:anywhere!important;word-break:normal!important}',
+    // Edit/copy toolbar under the user bubble, and the edit-mode box: LTR chrome pinned right.
+    '[class*="user-row" i] div:has(> button){direction:ltr!important;justify-content:flex-end!important;' +
+      'margin-left:auto!important;margin-right:0!important;align-self:flex-end!important}',
+    '[class*="user-row" i] div:has(:is(textarea,[contenteditable="true"])){direction:ltr!important}',
+    ':is(textarea,input,[contenteditable="true"],[contenteditable=""]):not(aside *){unicode-bidi:plaintext!important;text-align:start!important;font-family:' + FONT + '!important}',
+  ].join('\n');
 
   // Persian/Arabic detection: Arabic block + supplements + presentation forms.
   const PERSIAN = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-
-  // v30: Persian-dominant text renders in Vazirmatn (locally installed);
-  // falls back to the legacy "Vazir" or generic sans-serif if absent.
-  const FONT = "'Vazirmatn', 'Vazir', sans-serif";
-
-  // Forced RTL: `embed` (NOT `plaintext`) so the browser cannot re-resolve
-  // the direction from content and override our explicit rtl.
-  const RTL_FORCE = { 'direction': 'rtl', 'text-align': 'right', 'unicode-bidi': 'embed',
-                      'font-family': FONT };
-  const RTL_LIST  = { 'direction': 'rtl', 'text-align': 'right', 'unicode-bidi': 'embed',
-                      'padding-left': '0', 'padding-right': '1.5em',
-                      'margin-left': '0', 'margin-right': '0',
-                      'font-family': FONT };
-  const LTR_TEXT  = { 'direction': 'ltr', 'text-align': 'left',  'unicode-bidi': 'embed' };
-  // Tables go FULLY RTL (v16 decision, kept): first column at the RIGHT,
-  // everything right-aligned; Latin tokens stay intact as embedded LTR runs.
-  const RTL_TABLE = { 'direction': 'rtl', 'text-align': 'right', 'unicode-bidi': 'embed',
-                      'overflow-wrap': 'break-word',
-                      'font-family': FONT };
-  const NEUTRAL   = { 'direction': 'auto', 'text-align': 'start', 'unicode-bidi': 'plaintext' };
-  const RTL_INPUT = { 'direction': 'auto', 'text-align': 'start', 'unicode-bidi': 'plaintext',
-                      'font-family': FONT };
 
   const MSG_SEL = '[class*="message" i],[class*="Message" i],[class*="chat" i],[class*="Chat" i],' +
                   '[class*="bubble" i],[class*="Bubble" i],[class*="msg" i],[class*="Msg" i],' +
                   '[class*="conversation" i],[class*="Conversation" i],' +
                   '[class*="markdown" i],[class*="prose" i],[class*="content" i]';
 
-  // Sidebar and other app chrome stay COMPLETELY untouched (v18; refined
-  // v26): the RTL rules apply to the chat transcript only. The real
-  // workspace sidebar on 3.16.3 is the ASIDE panel with the
-  // workspace-sidebar-* width classes. The old generic [class*="sidebar"]
-  // had to be dropped: arbitrary classes like
-  // `[anchor-scope:--sidebar-task-list-divider…]` on the chat-bearing row
-  // container made it exclude the whole transcript.
+  // Fork v37: markdown headings scale up instead of all rendering at body
+  // size. One static rule per tag, scoped to the message transcript; sidebar
+  // chrome, code blocks and everything outside the transcript never match.
+  const HEAD_SIZE = { h1: '1.6em', h2: '1.4em', h3: '1.2em', h4: '1.1em', h5: '1.05em', h6: '1em' };
+  const HEAD_RULES = Object.keys(HEAD_SIZE).map((tag) =>
+    ':is(' + MSG_SEL + ') ' + tag + ':not(aside *,[id*="sidebar" i] *,[class*="workspace-sidebar" i] *,pre *,code *)' +
+      '{font-size:' + HEAD_SIZE[tag] + '!important}');
+
+  // The sidebar and other app chrome stay completely untouched (v18/v26).
   const EXCLUDE_SEL = '#sidebar,[id*="sidebar" i],aside,[class*="workspace-sidebar" i]';
-  function isExcluded(el) {
-    return !!(el.closest && el.closest(EXCLUDE_SEL));
-  }
 
-  // v25: true when the element CONTAINS an excluded (sidebar) node — such
-  // wrappers sit ABOVE the sidebar and must never receive rtl: an rtl
-  // ancestor reverses flex order and moves the app sidebar to the right.
-  function containsExcluded(el) {
-    return !!(el.querySelector && el.querySelector(EXCLUDE_SEL));
-  }
-
-  // TOKEN-level code detection (upstream v31, adopted in our v35 — replaces
-  // our v34 token-starts-with variant): the host app's own name contains the
-  // substring "code". 3.17.1 introduced <body class="zcode-startup-ready">
-  // and the transcript container [&>[data-zcode-chat-loading-slot]…]:-mt-2,
-  // and a bare /code/i substring test classified both as code blocks — the
-  // body got LTR !important stamped on it (text-align inherits, so every
-  // unstyled descendant rendered left-aligned) while the transcript
-  // container took the code branch and returned early, so no Persian
-  // paragraph below it was ever reached.
+  // v31: TOKEN-level code detection. A bare /code/i substring test matched
+  // the host app's own name ("zcode") and stamped LTR onto <body>.
   const CODE_TOKEN = /(?:^|[\s:._/,-])code(?:$|[\s:._/,-])|code[-_]?block/i;
   function isCode(el) {
     const t = (el.tagName || '').toLowerCase();
@@ -248,122 +289,12 @@
     return CODE_TOKEN.test(cls);
   }
 
-  // v36 (upstream v33): TOKEN-level table-scope detection. "table" must be a
-  // real class token (Tailwind display utilities table/table-row/table-cell,
-  // names like data-table-wrap) — NOT a substring. Arbitrary Tailwind
-  // variants in [...] brackets are stripped first: the 3.17.1 transcript
-  // scroll pane carries [--markdown-table-layout-*] CSS-variable utilities,
-  // so the old [class*="table" i] matched the pane itself and put EVERY leaf
-  // of every message inside a phantom table scope → RTL_TABLE
-  // (rtl/right/embed) on all-English paragraphs, fenced code blocks (3.17.x
-  // renders them without <pre>) and mono badges. Real <table> markup always
-  // counts.
-  const TABLE_TOKEN = /(?:^|[\s:._/,-])table(?:$|[\s:._/,-])/i;
-  function inTableScope(el) {
-    if (!el.closest) return false;
-    if (el.closest('table')) return true;
-    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-      const cls = typeof n.className === 'string' ? n.className : '';
-      if (!cls || !/table/i.test(cls)) continue;
-      if (TABLE_TOKEN.test(cls.replace(/\[[^\]]*\]/g, ' '))) return true;
-    }
-    return false;
-  }
+  // Tool-block chrome (summary/trigger rows) is always LTR; Persian prose in
+  // the expanded body still goes through the normal ratio rule (v28/v31).
+  const TOOL_MARK = '[class*="tool-summary"],[class*="reasoning"],[data-slot="collapsible-trigger"]';
+  const TABLE_TAG = /^table|thead|tbody|tr|td|th$/;
+  const LIST_TAG = /^ul|ol$/;
 
-  // Tool blocks (terminal / thinking / edit): the block CHROME (summary
-  // rows, icons, command previews) is always left-to-right, but Persian
-  // prose inside the expanded body must still be RTL (v28: v27 over-locked
-  // the whole zone and scrambled streamed Persian thinking text).
-  // v35 (upstream v31): 3.17.1 removed the .tool-summary / .reasoning marker
-  // rows (both matched 0 elements, so the tool lock was silently dead —
-  // Persian prose inside tool/agent result blocks stayed LTR). The block
-  // chrome is the shadcn trigger row [data-slot=collapsible-trigger]; the
-  // old markers are kept so the payload still works on 3.16.x. The same
-  // data-slot is also used by sidebar project/task rows, so the
-  // document-wide pass below must stay inside the transcript (v18: the
-  // sidebar is never touched).
-  const TOOL_MARK = '[class*="tool-summary"],[class*="reasoning"],' +
-                    '[data-slot="collapsible-trigger"]';
-  const TOOL_ZONE = '[data-slot="collapsible"]:has(' + TOOL_MARK + ')';
-  function inChat(el) {
-    return !!(el.closest && el.closest(MSG_SEL));
-  }
-  function isToolZone(el) {
-    if (!el.closest) return false;
-    return !!el.closest(TOOL_MARK) || !!el.closest(TOOL_ZONE);
-  }
-  // One pass per process(): pin zone roots LTR/left and chrome rows hard
-  // LTR. Text leaves inside the body are NOT touched here — the normal
-  // ratio rule decides their direction (Persian prose -> RTL).
-  function fixToolBlocks(root) {
-    root = root || document;
-    root.querySelectorAll(TOOL_ZONE).forEach((zone) => {
-      if (isExcluded(zone) || !inChat(zone)) return; // sidebar rows share the slot
-      force(zone, { 'direction': 'ltr', 'text-align': 'left' });
-    });
-    root.querySelectorAll(TOOL_MARK).forEach((m) => {
-      if (isExcluded(m) || !inChat(m)) return;
-      force(m, LTR_TEXT);
-    });
-  }
-
-  // v31: the app's markdown style renders ALL headings at body size (h1-h6
-  // all 16px computed), so titles don't stand out. Scale headings up with
-  // em multipliers (hierarchy preserved, adapts to any base size). CHAT
-  // SCOPE ONLY — app-chrome headings outside the transcript are never
-  // touched (verified: sidebar/toolbar h1-h3s live outside MSG_SEL).
-  const HEAD_SIZE = { 'h1': '1.6em', 'h2': '1.4em', 'h3': '1.2em',
-                      'h4': '1.1em', 'h5': '1.05em', 'h6': '1em' };
-  function fixHeadingSizes(root) {
-    root = root || document;
-    for (const tag in HEAD_SIZE) {
-      root.querySelectorAll(tag).forEach((h) => {
-        if (isExcluded(h)) return;
-        if (h.closest && (h.closest('pre,code') || !h.closest(MSG_SEL))) return;
-        force(h, { 'font-size': HEAD_SIZE[tag] });
-      });
-    }
-  }
-
-  // v32: mirror directional arrows inside RTL-rendered text. In an rtl
-  // paragraph the bidi layout puts the source token on the RIGHT and the
-  // target on the LEFT, so an unmirrored → visually points at the source —
-  // backwards. Swapping the glyph makes the arrow follow the reading flow.
-  // Only elements WE rtl'd are affected (checked via computed direction),
-  // so code blocks, Latin paragraphs and app chrome keep native arrows.
-  const ARROW_SWAP = { '\u2192': '\u2190', '\u2190': '\u2192',
-                       '\u21D2': '\u21D0', '\u21D0': '\u21D2',
-                       '\u27F6': '\u27F5', '\u27F5': '\u27F6' };
-  const ARROW_RE = /[\u2190\u2192\u21D0\u21D2\u27F5\u27F6]/;
-  // Flipped text nodes, so disable() can restore the original glyphs (v33).
-  const FLIPPED = [];
-  function fixArrowMirrors(root) {
-    root = root || document;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    let tn;
-    while ((tn = walker.nextNode())) {
-      const data = tn.data;
-      if (!data || !ARROW_RE.test(data)) continue;
-      if (tn.__zcodeRtlArrowsLast === data) {
-        // Already flipped, unchanged since. Register it anyway: nodes flipped
-        // by a PREVIOUS payload evaluation carry the marker but were never
-        // added to this closure's FLIPPED list (v33).
-        if (FLIPPED.indexOf(tn) < 0) FLIPPED.push(tn);
-        continue;
-      }
-      const host = tn.parentElement;
-      if (!host || host.closest('pre,code')) continue;
-      if (isExcluded(host)) continue;
-      if (getComputedStyle(host).direction !== 'rtl') continue;
-      let flipped = '';
-      for (const ch of data) flipped += (ARROW_SWAP[ch] || ch);
-      tn.data = flipped;
-      tn.__zcodeRtlArrowsLast = flipped;
-      if (FLIPPED.indexOf(tn) < 0) FLIPPED.push(tn);
-    }
-  }
-
-  // True when the text has no Persian/Arabic and is mostly Latin letters.
   function isPureLatin(str) {
     str = (str || '').trim();
     if (!str) return false;
@@ -374,435 +305,370 @@
     return latin / letters.length > 0.7;
   }
 
-  // Ratio-based direction decision (v23). "Any Persian char => RTL" flipped
-  // whole streamed thinking blocks the moment one quoted Persian phrase
-  // appeared. Real Persian paragraphs are >=20% Persian letters; mostly-
-  // English thinking with an odd Persian token stays far below it.
-  function persianRatio(str) {
-    const letters = (str || '').replace(/\s/g, '');
-    if (!letters) return 0;
-    return (str.match(new RegExp(PERSIAN.source, 'g')) || []).length / letters.length;
-  }
+  // Ratio-based direction decision (v23): >=20% Persian letters => RTL, so a
+  // mostly-English block with one quoted Persian word stays LTR.
   function isPersianDominant(str) {
-    return PERSIAN.test(str) && persianRatio(str) >= 0.2;
+    const letters = (str || '').replace(/\s/g, '');
+    if (!letters) return false;
+    return PERSIAN.test(str) && (str.match(new RegExp(PERSIAN.source, 'g')) || []).length / letters.length >= 0.2;
   }
 
-  // THE MISSING FUNCTION (v16 crashed calling this): true when any child is
-  // block-level, i.e. the element is a layout container, not a text leaf —
-  // containers must not get leaf-level direction overrides.
+  // Per-element facts, read from layout once and cached. The scope flags
+  // cover the element AND its ancestors and are derived from the parent, so
+  // a rescan costs one cheap step per element. (el.closest(MSG_SEL) walked
+  // ~40 ancestors x 10 substring selectors per element and was 60 ms alone.)
+  // A full rescan starts a fresh map so class toggles that change `display`
+  // are picked up.
+  let META = new WeakMap(); // el -> { d, x: excluded, m: in message scope, t: tool chrome, c: code, b: table scope }
+  const ROOT_STATE = { d: 'block', x: false, m: false, t: false, c: false, b: false };
+  // v33: "table" must be a real class TOKEN. The transcript scroll pane
+  // carries [--markdown-table-layout-*] utilities, and the old substring
+  // match put every leaf of every message inside a phantom table scope.
+  const TABLE_TOKEN = /(?:^|[\s:._/,-])table(?:$|[\s:._/,-])/i;
+  function stateOf(el) {
+    if (META.has(el)) return META.get(el);
+    const chain = [];
+    let n = el;
+    while (n && n.namespaceURI === HTML_NS && !META.has(n)) { chain.push(n); n = n.parentElement; }
+    let base = n && META.has(n) ? META.get(n) : ROOT_STATE;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const e = chain[i];
+      const cls = typeof e.className === 'string' ? e.className : '';
+      const slot = e.getAttribute('data-slot');
+      base = {
+        d: null,
+        x: base.x || e.tagName === 'ASIDE' || /workspace-sidebar/i.test(cls) || /sidebar/i.test(e.id),
+        m: base.m || /message|chat|bubble|msg|conversation|markdown|prose|content/i.test(cls),
+        t: base.t || /tool-summary|reasoning/.test(cls) || slot === 'collapsible-trigger',
+        c: base.c || e.tagName === 'PRE' || e.tagName === 'CODE',
+        b: base.b || TABLE_TAG.test(e.tagName.toLowerCase()) ||
+           (/table/i.test(cls) && TABLE_TOKEN.test(cls.replace(/\[[^\]]*\]/g, ' '))),
+      };
+      META.set(e, base);
+    }
+    return META.get(el);
+  }
+  function display(el) {
+    if (el.namespaceURI !== HTML_NS) return 'inline'; // an <svg> inside a text leaf
+    const s = stateOf(el);
+    if (s.d === null) s.d = getComputedStyle(el).display;
+    return s.d;
+  }
+  // A layout container must never take a direction: rtl on a container
+  // reverses flex/grid order and once moved the whole app sidebar.
   function hasBlockChild(el) {
     const kids = el.children;
     for (let i = 0; i < kids.length; i++) {
-      const d = getComputedStyle(kids[i]).display;
+      const d = display(kids[i]);
       if (d !== 'inline' && d !== 'contents' && d.indexOf('inline') !== 0) return true;
     }
     return false;
   }
 
-  // Tables: FIT the pane width instead of overflowing (v22).
-  function markPaneChain(pane, table) {
-    // Start ABOVE the table: the table and its cells keep going through the
-    // normal branches (FULLY RTL); only the wrappers between the table and
-    // the scroll pane (inclusive) are pinned LTR.
-    let n = table.parentElement;
-    while (n) {
-      n.__zcodeRtlPaneChain = true;
-      if (n === pane) break;
-      n = n.parentElement;
-    }
+  // Fork v32/v37: mirrored arrows. In an RTL paragraph "A → B" lays out with
+  // A on the right and B on the left, so the → glyph points at the source.
+  // A directional arrow laid out right-to-left is swapped so it points the
+  // way the sentence reads. An arrow is a neutral (UAX#9), so it is laid out
+  // RTL unless a Latin letter is the nearest strong character on BOTH sides
+  // — then it sits inside an LTR run that already reads left-to-right
+  // ("npm install → build" inside a Persian paragraph) and must stay as is.
+  // Numbers act as RTL here, as they do for neutrals in the real algorithm
+  // (rule N1); with no strong character on a side, the embedding direction
+  // applies. The class of each arrow's neighbours is read within its own
+  // text node, which is where a paragraph's words almost always are.
+  // Only the GLYPH is swapped, in place. A text node remembers its ORIGINAL
+  // string: it is re-flipped only after React really rewrote it, and OFF
+  // restores the original. No layout read — the direction comes from the
+  // walk's own decision (see processEl).
+  const ARROW_SWAP = { '\u2192': '\u2190', '\u2190': '\u2192',
+                       '\u21D2': '\u21D0', '\u21D0': '\u21D2',
+                       '\u27F6': '\u27F5', '\u27F5': '\u27F6' };
+  const ARROW_RE = /[\u2190\u2192\u21D0\u21D2\u27F5\u27F6]/;
+  const ARABIC_INDIC = /[\u0660-\u0669\u06F0-\u06F9]/;
+  const ANY_LETTER = /\p{L}/u;
+  const RTL_SCRIPT = /[\p{sc=Arabic}\p{sc=Hebrew}]/u;
+  const MIRRORED = new Set(); // text nodes this payload has written
+
+  // Bidi class, reduced to what an arrow's neighbours need: L, R, EN, AN.
+  function strong(ch) {
+    if (ch >= '0' && ch <= '9') return 'EN';
+    if (ARABIC_INDIC.test(ch)) return 'AN';
+    if (!ANY_LETTER.test(ch)) return '';
+    return RTL_SCRIPT.test(ch) ? 'R' : 'L';
   }
-  function fixTableScroll(root) {
-    root = root || document;
-    root.querySelectorAll('table').forEach((t) => {
-      if (isExcluded(t)) return;
-      force(t, {
-        'width': '100%',
-        'min-width': '0',
-        'table-layout': 'auto',
-        'white-space': 'normal',
-      });
-      t.querySelectorAll('td,th').forEach((c) => {
-        force(c, {
-          'white-space': 'normal',
-          'overflow-wrap': 'anywhere',
-          'word-break': 'normal',
-        });
-      });
-      // The wrappers around the table keep native LTR so nothing re-flips.
-      let anc = t.parentElement, depth = 0;
-      while (anc && depth < 6) {
-        const s = getComputedStyle(anc);
-        if (s.overflowX.indexOf('auto') >= 0 || s.overflowX.indexOf('scroll') >= 0) {
-          markPaneChain(anc, t);
-          force(anc, { 'direction': 'ltr' });
-          anc.scrollLeft = 0; // fitted table: nothing off-pane to scroll to
-          break;
+  // The first strong character of a string, for a plaintext element whose
+  // direction the content decides.
+  function firstStrong(str) {
+    for (let i = 0; i < str.length; i++) {
+      const c = strong(str[i]);
+      if (c === 'L' || c === 'R') return c;
+    }
+    return '';
+  }
+  // Nearest strong character on one side of position `i`. An ASCII digit is L
+  // only when a Latin letter precedes it (rule W7); otherwise numbers act
+  // as R for a neutral (rule N1).
+  function side(str, from, step, base) {
+    for (let i = from; i >= 0 && i < str.length; i += step) {
+      const c = strong(str[i]);
+      if (c === 'L' || c === 'R' || c === 'AN') return c === 'L' ? 'L' : 'R';
+      if (c === 'EN') {
+        for (let j = i - 1; j >= 0; j--) {
+          const k = strong(str[j]);
+          if (k === 'L' || k === 'R') return k;
         }
-        anc = anc.parentElement; depth++;
+        return base;
       }
-    });
+    }
+    return base;
+  }
+  function flipAll(str) {
+    let s = '';
+    for (const ch of str) s += (ARROW_SWAP[ch] || ch);
+    return s;
+  }
+  // `orig` with every arrow that will be laid out right-to-left swapped.
+  function mirror(orig, base) {
+    let s = '';
+    for (let i = 0; i < orig.length; i++) {
+      const ch = orig[i];
+      if (!ARROW_SWAP[ch]) { s += ch; continue; }
+      const a = side(orig, i - 1, -1, base), b = side(orig, i + 1, 1, base);
+      s += (a === b ? a : base) === 'R' ? ARROW_SWAP[ch] : ch;
+    }
+    return s;
+  }
+  function setArrows(tn, base) {
+    const d = tn.data;
+    if (d !== tn.__zrLast) { // first sight, or React rewrote the node: `d` is an original
+      const legacy = tn.__zcodeRtlArrowsLast; // fork v32-v36 marker: `d` is a flipped string
+      tn.__zcodeRtlArrowsLast = undefined;
+      tn.__zrOrig = legacy === d ? flipAll(d) : d;
+    } else if (tn.__zrBase === base) return; // same text under the same direction: nothing can have changed
+    const want = base === 'R' ? mirror(tn.__zrOrig, 'R') : tn.__zrOrig;
+    if (want !== d) {
+      tn.data = want;
+      MIRRORED.add(tn);
+    }
+    tn.__zrLast = want;
+    tn.__zrBase = base;
+  }
+  // The direct text children of `el`. `base` is the direction el's own text
+  // is laid out in. __zrArrow marks an element with a node this payload
+  // wrote, so the LTR majority of the page costs one property read.
+  function arrows(el, base) {
+    if (!el.__zrArrow && base !== 'R') return;
+    let any = false;
+    for (const tn of el.childNodes) {
+      if (tn.nodeType !== 3) continue;
+      if (tn.__zrOrig === undefined && (base !== 'R' || !ARROW_RE.test(tn.data))) continue;
+      setArrows(tn, base);
+      if (tn.__zrOrig !== undefined && tn.data !== tn.__zrOrig) any = true;
+    }
+    el.__zrArrow = any;
+  }
+  // A real table is RTL through the static CSS rule and the walk does not
+  // descend into it, so its arrows are handled here.
+  function tableArrows(el) {
+    if (!el.__zrArrow && !ARROW_RE.test(el.textContent)) return;
+    arrows(el, 'R');
+    for (const k of el.children) if (!isCode(k)) tableArrows(k);
+  }
+  // The direction a dirty node's text is laid out in (incremental rescan).
+  function baseOf(el) {
+    if (stateOf(el).b) return 'R'; // under a table
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const z = p.getAttribute('data-zrt');
+      if (z) return z === 'rtl' || z === 'list' || z === 'table' ? 'R' : z === 'n' ? (firstStrong(p.textContent) || 'L') : 'L';
+    }
+    return 'L';
   }
 
-  function processEl(el) {
-    // One poisoned element must never abort a whole pass again (the v16
-    // crash aborted everything downstream of the first bad table cell).
-    try { processElInner(el); } catch (e) { /* skip broken subtree */ }
-  }
-
-  function processElInner(el) {
-    if (!el || el.nodeType !== 1) return;
-    if (isExcluded(el)) return; // sidebar/chrome: never touched
-    // Table->scroll-pane chain: stays native LTR (v21). The generic Persian
-    // rule used to rtl these wrappers on every pass (their textContent holds
-    // the table's Persian), re-breaking pane scroll coordinates.
-    if (el.__zcodeRtlPaneChain) {
-      force(el, { 'direction': 'ltr' });
-      const kids = el.children;
-      for (let i = 0; i < kids.length; i++) processEl(kids[i]);
+  // Decide one element and its children. Nothing is written here: the caller
+  // applies the batch afterwards, so layout is never read between two writes.
+  // `ctx` (fork v37) is the direction an untagged leaf inherits.
+  function processEl(el, out, ctx) {
+    if (!el || el.nodeType !== 1 || el.namespaceURI !== HTML_NS) return;
+    const s = stateOf(el);
+    if (s.x) return;
+    const tag = el.tagName.toLowerCase();
+    if (!s.m) { // the transcript root itself need not match the message scope
+      for (const k of el.children) processEl(k, out, 'L');
       return;
     }
-    if (isCode(el)) { force(el, LTR_TEXT); return; }
-    // Tool blocks (v28): the ZONE ROOT is pinned LTR/left so the block
-    // never mirrors; chrome marker rows are hard LTR. Everything else
-    // inside the body falls through to the normal ratio rule, so Persian
-    // thinking prose becomes RTL while commands stay LTR.
-    if (el.matches && el.matches(TOOL_ZONE)) {
-      force(el, { 'direction': 'ltr', 'text-align': 'left' });
-      const kids = el.children;
-      for (let i = 0; i < kids.length; i++) processEl(kids[i]);
-      return;
+    if (s.t) { out.push(el, 'ltr'); arrows(el, 'L'); return; }
+    if (TABLE_TAG.test(tag)) { tableArrows(el); return; } // static CSS rule covers the whole table
+    if (isCode(el)) { out.push(el, 'ltr'); arrows(el, 'L'); return; }
+    if (s.c) return;
+
+    const isLayout = /flex|grid/.test(display(el));
+    const blockKids = hasBlockChild(el);
+    const container = (isLayout || blockKids) && !LIST_TAG.test(tag) && tag !== 'li';
+    const cell = tag === 'td' || tag === 'th';
+    let v = null, text = '';
+    if (!container) {
+      text = el.textContent || '';
+      if (!cell && !blockKids && !isLayout && s.b) v = 'table'; // div-based pseudo-cells
+      else if (isPureLatin(text)) v = 'ltr';
+      else if (LIST_TAG.test(tag)) v = 'list';
+      else if (tag === 'li') v = 'rtl';
+      else if (!isLayout) v = isPersianDominant(text) && !el.querySelector(EXCLUDE_SEL) ? 'rtl' : 'n';
     }
-    if (el.closest && el.closest(TOOL_MARK)) {
-      force(el, LTR_TEXT);
-      return;
+    if (v) out.push(el, v);
+    // Fork v37: the direction this element's own text is laid out in. A
+    // plaintext ("n") leaf takes it from its first strong character.
+    const base = v === 'rtl' || v === 'list' || v === 'table' ? 'R'
+               : v === 'n' ? (firstStrong(text) || ctx)
+               : v ? 'L' : container ? 'L' : ctx;
+    arrows(el, base);
+    for (const k of el.children) processEl(k, out, base);
+  }
+
+  function apply(out) {
+    for (let i = 0; i < out.length; i += 2) {
+      const el = out[i];
+      if (el.getAttribute('data-zrt') !== out[i + 1]) el.setAttribute('data-zrt', out[i + 1]);
     }
+  }
+  function scan(root) {
+    const out = [];
+    META = new WeakMap();
+    lastFull = Date.now();
+    // Fork v37: a Document passed as the root (older diagnostics did that)
+    // must not turn the scan into a silent no-op.
+    processEl(root && root.nodeType === 1 ? root : document.body, out, 'L');
+    apply(out);
+    for (const tn of MIRRORED) if (!tn.isConnected) MIRRORED.delete(tn); // fork v37: nodes React dropped
+  }
 
-    const tag = (el.tagName || '').toLowerCase();
-
-    // Tables: FULL RTL — structure AND cells. Column order mirrors
-    // (first column at the right), which is the correct order for Persian.
-    // MUST run before the isPureLatin early-return: pure-Latin cells
-    // ("0.752", file names) otherwise end up direction:ltr / left-aligned
-    // inside an otherwise right-aligned table.
-    if (tag === 'table' || tag === 'thead' || tag === 'tbody' ||
-        tag === 'tr' || tag === 'td' || tag === 'th') {
-      force(el, RTL_TABLE);
-      const kids = el.children;
-      for (let i = 0; i < kids.length; i++) processEl(kids[i]);
-      return;
+  const dirty = new Set(); // elements whose subtree changed since the last run
+  let timer = 0;
+  let lastFull = 0;
+  function flush() {
+    timer = 0;
+    const nodes = [...dirty];
+    dirty.clear();
+    if (!nodes.length) return;
+    if (Date.now() - lastFull > 1500) { scan(); return; } // cheap safety net, at most ~1/s
+    const out = [];
+    for (const n of nodes) {
+      if (nodes.some((a) => a !== n && a.contains(n))) continue; // covered by an ancestor
+      processEl(n, out, baseOf(n));
     }
+    apply(out);
+  }
+  function schedule() {
+    if (!timer) timer = setTimeout(flush, 60);
+  }
 
-    const text = el.textContent || '';
-    const disp = getComputedStyle(el).display;
-    const isLayout = disp.indexOf('flex') >= 0 || disp.indexOf('grid') >= 0;
+  // Pre-v30 payloads could leave inline rtl on layout wrappers above the
+  // sidebar. One-time repair; v30+ leaves nothing behind.
+  function legacyRepair() {
+    document.querySelectorAll('[style*="direction: rtl"],[style*="direction:rtl"]').forEach((el) => {
+      if (el.closest(EXCLUDE_SEL) || el.closest(MSG_SEL)) return;
+      if (el.querySelector && el.querySelector(EXCLUDE_SEL)) {
+        ['direction', 'text-align', 'unicode-bidi'].forEach((k) => el.style.removeProperty(k));
+      }
+    });
+  }
 
-    // Div-based tables: ZCode may render markdown tables as div grids, so
-    // the <td> branch never fires. Apply the same per-cell rule to any
-    // near-leaf element inside a table scope — again BEFORE the pure-Latin
-    // check, so Latin-valued pseudo-cells stay right-aligned like real ones.
-    // v36: table-scope detection is TOKEN-level and bracket-aware (upstream
-    // v33) — the old [class*="table" i] substring matched the 3.17.1
-    // transcript scroll pane ITSELF ([--markdown-table-layout-*] CSS-variable
-    // utilities contain "table"), so every leaf of every message took the
-    // RTL_TABLE branch: rtl/right/embed on all-English content.
-    const inTable = !isLayout && inTableScope(el);
-    if (inTable && !hasBlockChild(el)) {
-      force(el, RTL_TABLE);
-    } else if (isPureLatin(text)) {
-      // v36 (upstream v32): NO early return any more. The old `return` pruned
-      // the walk at every pure-Latin container, so a descendant still
-      // carrying a stale inline rtl (styled while its text streamed as
-      // Persian, or after React reused the DOM node) was never revisited —
-      // fully-English paragraphs frozen RTL mid-conversation. Force LTR and
-      // KEEP DESCENDING: the next pass (~200 ms after any mutation)
-      // re-evaluates the subtree and heals stale styles.
-      force(el, LTR_TEXT);
-    } else if (tag === 'ul' || tag === 'ol') {
-      // Persian/mixed list goes RTL so CSS-generated markers/numbers land
-      // on the right.
-      force(el, RTL_LIST);
-    } else if (tag === 'li') {
-      force(el, RTL_FORCE);
-    } else if (!isLayout) {
-      // Core rule, v25 edition: RTL by RATIO (>=20% Persian letters) —
-      // but NEVER on an element that contains the sidebar (layout wrapper):
-      // flipping those reorders the whole app layout.
-      force(el, (isPersianDominant(text) && !containsExcluded(el)) ? RTL_FORCE : NEUTRAL);
+  // A pre-v37 fork payload (v32-v36) mirrored arrows but, when it was
+  // re-injected, died without restoring them: such nodes still carry its
+  // marker and a flipped string, and v36 also flipped arrows inside Latin
+  // runs. Put the originals back once; the scan that follows re-mirrors
+  // what really needs it. Cheap when there is nothing to migrate.
+  function legacyArrows() {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (tn) => (tn.__zcodeRtlArrowsLast !== undefined && ARROW_RE.test(tn.data) ? 1 : 2),
+    });
+    for (let tn = w.nextNode(); tn; tn = w.nextNode()) {
+      const host = tn.parentElement;
+      if (!host) continue;
+      setArrows(tn, 'L');
+      host.__zrArrow = true;
     }
-
-    const kids = el.children;
-    for (let i = 0; i < kids.length; i++) processEl(kids[i]);
   }
 
-  // Locate the actual chat bubble inside a row: follow the chain of
-  // full-width wrappers down to the first clearly-narrower box — that is the
-  // bubble. Full-width bubbles return null (nothing to pin).
-  function bubbleOf(row) {
-    const known = row.querySelector('[class*="max-w-"]');
-    if (known && known.getBoundingClientRect().width > 20) return known;
-    const rw = row.getBoundingClientRect().width;
-    if (!rw) return null;
-    let b = row;
-    while (b.firstElementChild) {
-      const c = b.firstElementChild;
-      const w = c.getBoundingClientRect().width;
-      if (w > 20 && w < rw * 0.985) return c;
-      b = c;
-    }
-    return null;
-  }
-
-  // Pin the user's message bubble to the RIGHT and the assistant's to the LEFT
-  // using physical properties (direction-independent) so it never flips sides.
-  const USER_ROW = '[class*="user-row" i]';
-  const ASST_ROW = '[class*="assistant-row" i],[class*="ai-row" i],[class*="bot-row" i]';
-  function fixBubbleSides(root) {
-    root = root || document;
-    root.querySelectorAll(USER_ROW).forEach((row) => {
-      if (isExcluded(row)) return;
-      if (row.getBoundingClientRect().width < 100) return; // avatar chips etc., not chat rows
-      const disp = getComputedStyle(row).display;
-      if ((disp.indexOf('flex') >= 0 || disp.indexOf('grid') >= 0) &&
-          getComputedStyle(row).flexDirection !== 'column' &&
-          getComputedStyle(row).flexDirection !== 'column-reverse') {
-        // Pin direction ltr too: rows inherit rtl from the Persian message,
-        // and in an rtl flex container flex-end is the PHYSICAL LEFT.
-        force(row, { 'justify-content': 'flex-end', 'direction': 'ltr' });
-      }
-      const b = bubbleOf(row);
-      if (b) {
-        b.style.setProperty('margin-left', 'auto', 'important');
-        b.style.setProperty('margin-right', '0', 'important');
-      }
-      // EDIT MODE (v23): while a user message is being edited the bubble is
-      // replaced by an editor box that bubbleOf() cannot identify. Climb
-      // from the row's textarea/contenteditable up to the row's direct
-      // child and pin every box on that path physically right.
-      const field = row.querySelector('textarea,[contenteditable="true"],[contenteditable=""]');
-      if (field && !field.__zcodeRtlInputPinned) {
-        let n = field;
-        while (n && n !== row) {
-          if (n.parentElement === row) {
-            n.style.setProperty('margin-left', 'auto', 'important');
-            n.style.setProperty('margin-right', '0', 'important');
-          }
-          force(n, { 'direction': 'ltr' }); // editor chrome stays LTR; text dir is per-field
-          n = n.parentElement;
-        }
-        force(field, { 'direction': 'auto', 'text-align': 'start', 'unicode-bidi': 'plaintext' });
-        field.__zcodeRtlInputPinned = true;
-      }
-    });
-    root.querySelectorAll(ASST_ROW).forEach((row) => {
-      if (isExcluded(row)) return;
-      const disp = getComputedStyle(row).display;
-      if ((disp.indexOf('flex') >= 0 || disp.indexOf('grid') >= 0) &&
-          getComputedStyle(row).flexDirection !== 'column' &&
-          getComputedStyle(row).flexDirection !== 'column-reverse') {
-        force(row, { 'justify-content': 'flex-start', 'direction': 'ltr' });
-      }
-      const b = bubbleOf(row);
-      if (b) {
-        b.style.setProperty('margin-right', 'auto', 'important');
-        b.style.setProperty('margin-left', '0', 'important');
-      }
-    });
-  }
-
-  // The edit/copy action toolbar under the user bubble: it is a flex-row
-  // container, and in an LTR document its content starts at the LEFT edge.
-  // Pin every button-bearing flex-row inside the user row to the right edge.
-  function fixUserActions(root) {
-    root = root || document;
-    root.querySelectorAll(USER_ROW).forEach((row) => {
-      if (isExcluded(row)) return;
-      row.querySelectorAll('div').forEach((d) => {
-        if (!d.querySelector('button')) return;
-        const cs = getComputedStyle(d);
-        if (cs.display.indexOf('flex') < 0 || cs.flexDirection !== 'row') return;
-        // direction ltr is essential: these toolbars inherit rtl from the
-        // Persian message, and in an rtl flex-row flex-end = physical LEFT.
-        d.style.setProperty('direction', 'ltr', 'important');
-        d.style.setProperty('justify-content', 'flex-end', 'important');
-        d.style.setProperty('margin-left', 'auto', 'important');
-        d.style.setProperty('margin-right', '0', 'important');
-        d.style.setProperty('align-self', 'flex-end', 'important');
-      });
-    });
-  }
-
-  function processMessages(root) {
-    root = root || document;
-    root.querySelectorAll(MSG_SEL).forEach((el) => {
-      // Only process outermost matches (recursion covers the rest) and never
-      // descend into code blocks or the sidebar from outside.
-      if (isExcluded(el)) return;
-      if (el.parentElement && el.parentElement.closest(MSG_SEL)) return;
-      if (el.closest && el.closest('pre,code')) return;
-      processEl(el);
-    });
-    root.querySelectorAll('textarea,input,[contenteditable="true"],[contenteditable=""]')
-         .forEach((e) => { if (!isExcluded(e)) force(e, RTL_INPUT); });
-    // v34: the [class*="code" i] prefilter also catches arbitrary Tailwind
-    // classes containing "zcode" — re-verify with the token-based isCode()
-    // before locking, so the transcript wrapper is never treated as code.
-    root.querySelectorAll('pre,code,[class*="code" i]')
-         .forEach((e) => { if (!isExcluded(e) && isCode(e)) force(e, LTR_TEXT); });
-  }
-
-  function process(root) {
-    root = root || document;
-    force(root.documentElement || document.documentElement, { 'direction': 'ltr' });
-    force(root.body || document.body, { 'direction': 'ltr' });
-    processMessages(root);
-    fixBubbleSides(root);
-    fixUserActions(root);
-    fixTableScroll(root);
-    fixToolBlocks(root);
-    fixHeadingSizes(root);
-    fixArrowMirrors(root);
-    // v27 REPAIR: an earlier pass (or an older payload version) may have put
-    // inline rtl/right on layout wrappers that CONTAIN the sidebar while
-    // sitting outside the chat scope — that reorders the app layout AND its
-    // text-align:right keeps inheriting into the excluded sidebar ("Task
-    // list" header drifting right). Reset direction+text-align+unicode-bidi
-    // on those; chat-scoped rtl is legit and untouched.
-    root.querySelectorAll('[style*="direction: rtl"],[style*="direction:rtl"],[style*="text-align: right"],[style*="text-align:right"]').forEach((el) => {
-      if (isExcluded(el)) return;
-      if (el.closest && el.closest(MSG_SEL)) return;
-      if (containsExcluded(el)) force(el, { 'direction': 'ltr', 'text-align': 'left', 'unicode-bidi': 'normal' });
-    });
-  }
-
-  // Diagnostic: any Persian block still rendering LTR after our pass?
-  // inlineDir shows what WE set; computedDir shows what actually won.
-  function diag() {
-    const scope = '[class*="markdown" i],[class*="prose" i],[class*="message" i],[class*="content" i]';
-    let checked = 0, suspect = 0;
-    document.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th').forEach((el) => {
-      if (!el.closest(scope) || (el.closest && el.closest('pre,code')) || isExcluded(el)) return;
-      const t = (el.textContent || '').trim();
-      if (!t) return;
-      checked++;
-      if (PERSIAN.test(t) && getComputedStyle(el).direction === 'ltr') {
-        if (suspect < 5) {
-          console.warn('[RTL-DIAG] Persian but LTR: <' + el.tagName.toLowerCase() +
-            '> cls="' + String(el.className || '').slice(0, 60) +
-            '" inlineDir=' + (el.style.direction || '(none)') +
-            ' computedDir=' + getComputedStyle(el).direction +
-            ' align=' + getComputedStyle(el).textAlign +
-            ' text="' + t.slice(0, 50) + '"');
-        }
-        suspect++;
-      }
-    });
-    console.log('[RTL-DIAG] blocks checked: ' + checked + ', Persian-but-LTR suspects: ' + suspect);
-  }
-
-  // v24: everything that touches document.body now lives in start(), which
-  // waits for DOMContentLoaded when injected at document-start via CDP.
-  // Repeated injections are safe: process() is idempotent and the observer
-  // is guarded by window.__zcodeRtlObserver.
   function start() {
-    process(document);
-    diag();
-
-    // Always re-check after streaming mutations: decisions made on partial
-    // content (React node reuse mid-stream) get corrected within 200 ms.
-    window.__zcodeRtlProcess = process;
+    let st = document.getElementById(STYLE_ID);
+    if (!st) {
+      st = document.createElement('style');
+      st.id = STYLE_ID;
+      st.textContent = CSS + '\n' + HEAD_RULES.join('\n');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    legacyRepair();
+    legacyArrows();
+    scan();
+    window.__zcodeRtlProcess = scan;
     if (!window.__zcodeRtlObserver) {
-      const obs = new MutationObserver((muts) => {
-        for (const m of muts) {
-          for (const n of m.addedNodes) {
-            if (n.nodeType !== 1) continue;
-            if (n.closest && (n.closest('pre,code') || isExcluded(n))) continue;
-            // v25: only style nodes INSIDE the chat transcript scope. The
-            // observer used to process every added node, so session-restore
-            // mutations on high-level layout wrappers (which merely CONTAIN
-            // the messages) scored Persian-dominant and flipped the whole
-            // app layout rtl — sidebar jumped to the right edge.
-            const inChatScope = (n.matches && n.matches(MSG_SEL)) ||
-                                (n.closest && n.closest(MSG_SEL));
-            if (inChatScope) processEl(n);
-            if ((n.matches && (n.matches(USER_ROW) || n.matches(ASST_ROW))) ||
-                (n.querySelector && (n.querySelector(USER_ROW) || n.querySelector(ASST_ROW)))) {
-              fixBubbleSides(n);
-              fixUserActions(n);
+        const obs = new MutationObserver((muts) => {
+          for (const m of muts) {
+            if (m.type === 'characterData') {
+              if (m.target.parentElement) dirty.add(m.target.parentElement); // one paragraph re-decided
+            } else {
+              for (const n of m.addedNodes) {
+                if (n.nodeType === 1) dirty.add(n);
+                // Fork v37: a text node added beside inline markup can hold an arrow.
+                else if (n.nodeType === 3 && n.parentElement) dirty.add(n.parentElement);
+              }
             }
           }
-        }
-        if (window.__zcodeRtlTimer == null) {
-          window.__zcodeRtlTimer = setTimeout(() => {
-            window.__zcodeRtlTimer = null;
-            if (window.__zcodeRtlProcess) window.__zcodeRtlProcess(document);
-          }, 200);
-        }
+        if (dirty.size) schedule();
       });
       obs.observe(document.body, { childList: true, subtree: true, characterData: true });
       window.__zcodeRtlObserver = obs;
     }
-
-    console.log('[ZCode RTL v36] applied (Persian text in Vazirmatn, scaled headings, mirrored arrows; 3.17.1 tool-lock + token table scope + stale-RTL self-heal). Toggle: /rtl-fix off|on — reload-free both ways.');
+    console.log('[ZCode RTL v37] applied (fork: Vazirmatn font, scaled headings, mirrored arrows). Persian RTL; tool-block chrome LTR with Persian prose RTL inside; sidebar untouched.');
   }
 
-  // v29: persistent on/off switch. '0' in localStorage disables the layer.
-  // v33: disabling strips exactly the styles we set — no page reload.
-  const LS_KEY = 'zcodeRtl:enabled';
-  function rtlEnabled() {
-    try { return localStorage.getItem(LS_KEY) !== '0'; } catch (e) { return true; }
-  }
-  function stripAll() {
-    for (const [el, props] of TOUCHED) {
-      try {
-        for (const k of props) el.style.removeProperty(k);
-        if (el.style && el.style.length === 0) el.removeAttribute('style');
-      } catch (e) { /* detached node — ignore */ }
-    }
-    TOUCHED.clear();
-  }
-  function restoreArrows() {
-    for (const tn of FLIPPED) {
-      try {
-        if (tn.__zcodeRtlArrowsLast !== undefined && tn.data === tn.__zcodeRtlArrowsLast) {
-          let back = '';
-          for (const ch of tn.data) back += (ARROW_SWAP[ch] || ch);
-          tn.data = back;
-        }
-        tn.__zcodeRtlArrowsLast = undefined;
-      } catch (e) { /* detached node — ignore */ }
-    }
-    FLIPPED.length = 0;
-  }
   function stopObserver() {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    dirty.clear();
     if (window.__zcodeRtlObserver) {
       try { window.__zcodeRtlObserver.disconnect(); } catch (e) { /* noop */ }
       window.__zcodeRtlObserver = null;
     }
   }
+  function stripAll() {
+    const st = document.getElementById(STYLE_ID);
+    if (st) st.remove();
+    document.querySelectorAll('[data-zrt]').forEach((el) => el.removeAttribute('data-zrt'));
+    // Fork v37: mirrored arrows are the one thing not covered by the
+    // stylesheet — put the original glyphs back.
+    for (const tn of MIRRORED) setArrows(tn, 'L');
+    MIRRORED.clear();
+  }
+
+  // Diagnostic: Persian blocks still rendering LTR. Opt-in, it reads layout.
+  window.__zcodeRtlDiag = function () {
+    let checked = 0, suspect = 0;
+    document.querySelectorAll('[data-zrt]').forEach((el) => {
+      const t = (el.textContent || '').trim();
+      if (!t || !PERSIAN.test(t) || el.closest('pre,code') || el.closest(EXCLUDE_SEL)) return;
+      checked++;
+      if (getComputedStyle(el).direction === 'ltr') {
+        if (suspect < 5) console.warn('[RTL-DIAG] Persian but LTR: <' + el.tagName.toLowerCase() + '> data-zrt=' + el.getAttribute('data-zrt') + ' text="' + t.slice(0, 50) + '"');
+        suspect++;
+      }
+    });
+    console.log('[RTL-DIAG] tagged blocks checked: ' + checked + ', Persian-but-LTR suspects: ' + suspect);
+    return { checked, suspect };
+  };
+
   window.__zcodeRtlSetEnabled = function (v) {
     try { localStorage.setItem(LS_KEY, v ? '1' : '0'); } catch (e) { /* storage blocked */ }
     if (v) {
       if (!window.__zcodeRtlObserver) start();
-      console.log('[ZCode RTL v36] enabled.');
+      console.log('[ZCode RTL v37] enabled.');
     } else {
-      try { stripAll(); restoreArrows(); } catch (e) { /* nothing touched */ }
+      try { stripAll(); } catch (e) { /* nothing touched */ }
       stopObserver();
       window.__zcodeRtlProcess = null;
-      console.log('[ZCode RTL v36] disabled — styles stripped, no reload.');
+      console.log('[ZCode RTL v37] disabled: stylesheet and tags removed, no reload.');
     }
   };
 
-  if (!rtlEnabled()) {
-    console.log('[ZCode RTL v36] disabled (localStorage zcodeRtl:enabled=0). Enable with window.__zcodeRtlSetEnabled(true) or /rtl-fix on.');
-    return;
-  }
-
-  if (document.body) {
-    stopObserver(); // a previous evaluation's closure must not survive (upstream v30)
-    start();
-  } else {
-    document.addEventListener('DOMContentLoaded', function () {
-      setTimeout(start, 0);
-    });
-  }
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', function () { setTimeout(start, 0); });
 })();
