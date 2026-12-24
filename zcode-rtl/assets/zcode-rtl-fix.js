@@ -22,6 +22,9 @@
  *     inherits an RTL parent, or anything under a table (static RTL rule).
  *     Each text node remembers its ORIGINAL string, so a node is re-flipped
  *     only after React really rewrote it, and OFF restores the original.
+ *   - Code stays LTR inside table cells too (fork v16-v36 always forced
+ *     code LTR; v35's walk does not descend into real tables, so an inline
+ *     <code> there inherited the cell's rtl): one static rule for pre/code.
  *
  * v35 (user report: with the plugin active the app turned very slow, above
  *   all scrolling the chat and switching between chats):
@@ -253,6 +256,11 @@
       'overflow-wrap:break-word!important;font-family:' + FONT + '!important}',
     'table:not(aside table,aside *){width:100%!important;min-width:0!important;table-layout:auto!important;white-space:normal!important}',
     'th:not(aside *),td:not(aside *){white-space:normal!important;overflow-wrap:anywhere!important;word-break:normal!important}',
+    // Fork v37: code is LTR everywhere, table cells included. The walk does
+    // not descend into real tables, so an inline <code> there inherited the
+    // cell's rtl and a token's trailing punctuation ("src/app/", "foo)")
+    // jumped to its left side.
+    'pre:not(aside *),code:not(aside *){direction:ltr!important;text-align:left!important;unicode-bidi:embed!important}',
     // Edit/copy toolbar under the user bubble, and the edit-mode box: LTR chrome pinned right.
     '[class*="user-row" i] div:has(> button){direction:ltr!important;justify-content:flex-end!important;' +
       'margin-left:auto!important;margin-right:0!important;align-self:flex-end!important}',
